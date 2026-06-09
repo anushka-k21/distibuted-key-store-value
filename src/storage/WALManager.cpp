@@ -1,17 +1,17 @@
 #include "storage/WALManager.h"
 
+#include "observability/Logger.h"
 #include "protocol/CommandParser.h"
 
 #include <fstream>
-#include <iostream>
+#include <sstream>
 
 namespace kv {
 
 WALManager::WALManager(std::string path) : path_(std::move(path)) {
     stream_.open(path_, std::ios::app);
     if (!stream_) {
-        std::cerr << "Warning: could not open WAL for appending: " << path_
-                  << '\n';
+        Logger::warn("Could not open WAL for appending: " + path_);
     }
 }
 
@@ -22,7 +22,7 @@ bool WALManager::appendLine(const std::string& line) {
         stream_.clear();
         stream_.open(path_, std::ios::app);
         if (!stream_) {
-            std::cerr << "Failed to open WAL: " << path_ << '\n';
+            Logger::error("WAL append failed: could not open " + path_);
             return false;
         }
     }
@@ -31,7 +31,7 @@ bool WALManager::appendLine(const std::string& line) {
     stream_.flush();
 
     if (!stream_.good()) {
-        std::cerr << "Failed to append WAL entry: " << line << '\n';
+        Logger::error("WAL append failed for entry: " + line);
         return false;
     }
 
@@ -71,8 +71,10 @@ std::vector<Command> WALManager::replay() {
             continue;
         }
 
-        std::cerr << "Warning: skipping invalid WAL line " << lineNumber
-                  << " in " << path_ << '\n';
+        std::ostringstream message;
+        message << "Skipping invalid WAL line " << lineNumber << " in "
+                << path_;
+        Logger::warn(message.str());
     }
 
     return commands;
@@ -87,15 +89,14 @@ void WALManager::truncate() {
 
     std::ofstream out(path_, std::ios::trunc);
     if (!out) {
-        std::cerr << "Failed to truncate WAL: " << path_ << '\n';
+        Logger::error("Failed to truncate WAL: " + path_);
         return;
     }
     out.close();
 
     stream_.open(path_, std::ios::app);
     if (!stream_) {
-        std::cerr << "Warning: could not reopen WAL after truncate: " << path_
-                  << '\n';
+        Logger::warn("Could not reopen WAL after truncate: " + path_);
     }
 }
 

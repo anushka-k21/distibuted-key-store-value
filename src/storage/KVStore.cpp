@@ -22,6 +22,11 @@ bool KVStore::del(const std::string& key) {
     return data_.erase(key) > 0;
 }
 
+std::size_t KVStore::size() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return data_.size();
+}
+
 std::unordered_map<std::string, std::string> KVStore::exportData() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return data_;

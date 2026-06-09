@@ -80,15 +80,19 @@ Command CommandParser::parse(const std::string& raw) const {
         };
     }
 
-    if (command == "EXIT" || command == "SAVE") {
+    if (command == "EXIT" || command == "SAVE" || command == "INFO") {
         std::string extra;
         stream >> extra;
         if (!extra.empty()) {
             return Command{CommandType::INVALID};
         }
-        return Command{
-            command == "EXIT" ? CommandType::EXIT : CommandType::SAVE
-        };
+        if (command == "EXIT") {
+            return Command{CommandType::EXIT};
+        }
+        if (command == "SAVE") {
+            return Command{CommandType::SAVE};
+        }
+        return Command{CommandType::INFO};
     }
 
     return Command{CommandType::INVALID};

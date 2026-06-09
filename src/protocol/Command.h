@@ -9,6 +9,7 @@ enum class CommandType {
     GET,
     DEL,
     SAVE,
+    INFO,
     EXIT,
     INVALID
 };

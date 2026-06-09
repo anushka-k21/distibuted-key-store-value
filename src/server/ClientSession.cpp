@@ -1,14 +1,13 @@
 #include "server/ClientSession.h"
 
+#include "common/Constants.h"
+#include "common/SocketIO.h"
+#include "observability/MetricsCollector.h"
 #include "protocol/Command.h"
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
-#include <cstring>
-#include <iostream>
 #include <sstream>
-#include <sys/socket.h>
 
 namespace kv {
 
@@ -37,67 +36,46 @@ std::string toUpper(std::string value) {
     return value;
 }
 
-bool sendAll(int socketFd, const std::string& message) {
-    std::string payload = message;
-    if (payload.empty() || payload.back() != '\n') {
-        payload.push_back('\n');
+struct ClientConnectionGuard {
+    MetricsCollector& metrics;
+
+    explicit ClientConnectionGuard(MetricsCollector& collector)
+        : metrics(collector) {
+        metrics.onClientConnected();
     }
 
-    std::size_t totalSent = 0;
-    while (totalSent < payload.size()) {
-        const ssize_t sent = ::send(
-            socketFd,
-            payload.data() + totalSent,
-            payload.size() - totalSent,
-            0);
-
-        if (sent < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            std::cerr << "send failed: " << std::strerror(errno) << '\n';
-            return false;
-        }
-        if (sent == 0) {
-            return false;
-        }
-        totalSent += static_cast<std::size_t>(sent);
+    ~ClientConnectionGuard() {
+        metrics.onClientDisconnected();
     }
-    return true;
-}
-
-bool readLine(int socketFd, std::string& line) {
-    line.clear();
-    char ch = '\0';
-
-    while (true) {
-        const ssize_t bytesRead = ::recv(socketFd, &ch, 1, 0);
-        if (bytesRead < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            std::cerr << "recv failed: " << std::strerror(errno) << '\n';
-            return false;
-        }
-        if (bytesRead == 0) {
-            return !line.empty();
-        }
-
-        if (ch == '\n') {
-            break;
-        }
-        if (ch != '\r') {
-            line.push_back(ch);
-        }
-    }
-
-    return true;
-}
+};
 
 }  // namespace
 
-ClientSession::ClientSession(int clientFd, StorageEngine& storage)
-    : socket_(clientFd), storage_(storage) {}
+ClientSession::ClientSession(int clientFd,
+                             StorageEngine& storage,
+                             MetricsCollector& metrics,
+                             NodeRole role,
+                             std::size_t configuredFollowers,
+                             ActiveFollowersProvider activeFollowers)
+    : socket_(clientFd),
+      storage_(storage),
+      metrics_(metrics),
+      role_(role),
+      configuredFollowers_(configuredFollowers),
+      activeFollowers_(std::move(activeFollowers)) {}
+
+std::string ClientSession::buildInfoResponse() {
+    const std::size_t activeFollowers =
+        activeFollowers_ ? activeFollowers_() : 0;
+
+    return metrics_.formatInfoReport(
+        role_,
+        storage_.keyCount(),
+        MetricsCollector::fileSizeBytes(WAL_PATH),
+        MetricsCollector::fileSizeBytes(SNAPSHOT_PATH),
+        configuredFollowers_,
+        activeFollowers);
+}
 
 std::string ClientSession::executeCommand(const std::string& rawLine) {
     if (trim(rawLine).empty()) {
@@ -113,10 +91,18 @@ std::string ClientSession::executeCommand(const std::string& rawLine) {
 
         if (upperVerb == "SET" || upperVerb == "GET" ||
             upperVerb == "DEL" || upperVerb == "EXIT" ||
-            upperVerb == "SAVE") {
+            upperVerb == "SAVE" || upperVerb == "INFO") {
             return "ERROR: Invalid syntax";
         }
         return "ERROR: Invalid command";
+    }
+
+    metrics_.recordCommand(command.type);
+
+    if (role_ == NodeRole::FOLLOWER &&
+        (command.type == CommandType::SET ||
+         command.type == CommandType::DEL)) {
+        return "ERROR: follower is read-only";
     }
 
     switch (command.type) {
@@ -137,6 +123,8 @@ std::string ClientSession::executeCommand(const std::string& rawLine) {
         }
         case CommandType::SAVE:
             return storage_.checkpoint() ? "OK" : "ERROR: Checkpoint failed";
+        case CommandType::INFO:
+            return buildInfoResponse();
         case CommandType::EXIT:
             return "";
         default:
@@ -145,29 +133,24 @@ std::string ClientSession::executeCommand(const std::string& rawLine) {
 }
 
 void ClientSession::run() {
-    std::cout << "Client session started\n";
+    const ClientConnectionGuard connectionGuard(metrics_);
 
     while (true) {
         std::string line;
         if (!readLine(socket_.get(), line)) {
-            std::cout << "Client disconnected\n";
             break;
         }
 
         const Command command = parser_.parse(line);
         if (command.type == CommandType::EXIT) {
-            std::cout << "Client requested exit\n";
             break;
         }
 
         const std::string response = executeCommand(line);
-        if (!sendAll(socket_.get(), response)) {
-            std::cout << "Failed to send response\n";
+        if (!sendLine(socket_.get(), response)) {
             break;
         }
     }
-
-    std::cout << "Client session ended\n";
 }
 
 }  // namespace kv

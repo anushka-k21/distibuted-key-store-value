@@ -1,7 +1,9 @@
 #include "storage/SnapshotManager.h"
 
+#include "observability/Logger.h"
+
 #include <fstream>
-#include <iostream>
+#include <sstream>
 
 namespace kv {
 
@@ -11,7 +13,7 @@ bool SnapshotManager::save(
     const std::unordered_map<std::string, std::string>& data) {
     std::ofstream out(path_, std::ios::trunc);
     if (!out) {
-        std::cerr << "Failed to open snapshot for writing: " << path_ << '\n';
+        Logger::error("Failed to open snapshot for writing: " + path_);
         return false;
     }
 
@@ -21,7 +23,7 @@ bool SnapshotManager::save(
 
     out.flush();
     if (!out.good()) {
-        std::cerr << "Failed to write snapshot: " << path_ << '\n';
+        Logger::error("Failed to write snapshot: " + path_);
         return false;
     }
 
@@ -46,8 +48,10 @@ std::unordered_map<std::string, std::string> SnapshotManager::load() {
 
         const std::size_t separator = line.find('=');
         if (separator == std::string::npos) {
-            std::cerr << "Warning: skipping invalid snapshot line "
-                      << lineNumber << " in " << path_ << '\n';
+            std::ostringstream message;
+            message << "Skipping invalid snapshot line " << lineNumber
+                    << " in " << path_;
+            Logger::warn(message.str());
             continue;
         }
 
